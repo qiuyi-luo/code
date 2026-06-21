@@ -1,0 +1,714 @@
+import pyspeckit
+import numpy as np
+from astropy.modeling import models
+import astropy.units as u
+from specutils import Spectrum1D, SpectralRegion
+import pandas as pd
+from matplotlib import pyplot as plt
+from specutils.fitting import fit_lines
+from astropy.modeling import models
+import astropy.units as u
+from astropy.utils import data
+from spectral_cube import SpectralCube as sc
+from astropy.io import fits  
+import numpy as np
+from astropy.wcs import WCS
+from astropy import wcs
+
+from astrodendro import Dendrogram
+from astrodendro.analysis import PPStatistic, pp_catalog
+from astrodendro.scatter import Scatter
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+import astropy.units as u
+from astropy.io import fits
+from astropy.wcs import WCS
+from astropy.wcs.utils import proj_plane_pixel_scales
+
+from spectral_cube import SpectralCube
+from reproject import reproject_interp
+from tqdm import tqdm
+
+#step 1
+
+def read_2d_fits(path):
+    """
+    Read a FITS image and force it into a clean 2D celestial image.
+
+    This is important because ALMA images are often stored as:
+        (Stokes, frequency, y, x)
+    or
+        (1, 1, y, x)
+
+    For WCS matching, we only want the celestial part.
+    """
+    hdu0 = fits.open(path)[0]
+
+    data = np.squeeze(hdu0.data)
+    if data.ndim != 2:
+        raise ValueError(f"{path} is not 2D after squeeze. Current shape = {data.shape}")
+
+    wcs2d = WCS(hdu0.header).celestial
+
+    # Build a clean 2D HDU for reproject
+    header2d = wcs2d.to_header()
+
+    # Keep useful beam / unit info
+    for key in ["BMAJ", "BMIN", "BPA", "BUNIT"]:
+        if key in hdu0.header:
+            header2d[key] = hdu0.header[key]
+
+    hdu2d = fits.PrimaryHDU(data=data, header=header2d)
+
+    return hdu2d, wcs2d
+
+# Band 3 continuum image
+cont_path = "ALMA_band3_small.fits"
+hdu_c5_2d, wcs_c5 = read_2d_fits(cont_path)
+
+cont_data = hdu_c5_2d.data
+ny_c5, nx_c5 = cont_data.shape
+
+print("C5 image shape:", cont_data.shape)
+print("C5 WCS:", wcs_c5.wcs.ctype)
+print("C5 pixel scale [arcsec]:",
+      np.abs(proj_plane_pixel_scales(wcs_c5)) * 3600)
+
+# Spectral cube
+cube_path = "autoNGC_6334_I_N_spw1.tc_final_cut.image.fits"
+
+cube = SpectralCube.read(cube_path)
+cube = cube.with_spectral_unit(
+    u.km / u.s,
+    velocity_convention="radio"
+)
+
+wcs_cube = cube.wcs.celestial
+ny_cube, nx_cube = cube.shape[1], cube.shape[2]
+
+print("Cube shape:", cube.shape)
+print("Cube celestial WCS:", wcs_cube.wcs.ctype)
+print("Cube pixel scale [arcsec]:",
+      np.abs(proj_plane_pixel_scales(wcs_cube)) * 3600)
+
+beamsize_major_c5  = hdu_c5_2d.header['BMAJ'] * 60.0 * 60.0 # arcsec
+beamsize_minor_c5  = hdu_c5_2d.header['BMIN'] * 60.0 * 60.0 # arcsec
+beam_c5            = [beamsize_major_c5/206205., beamsize_minor_c5/206205.]
+beamsize_c5        = np.sqrt([beamsize_major_c5*beamsize_minor_c5]) # arcsec
+cdelt_c5           = -hdu_c5_2d.header['CDELT1']
+pixel_size_c5      = np.abs(cdelt_c5 * 60.0 * 60.0) # arcsec
+beamarea_c5        = beamsize_major_c5 * beamsize_minor_c5 * ((2.*np.pi)/(8.*np.log(2.)))
+pixelarea_c5       = pixel_size_c5**2.0
+npix_c5            = beamarea_c5 / pixelarea_c5
+bunit_c5           = hdu_c5_2d.header['BUNIT'] 
+conv_beam2pix_c5   = pixelarea_c5/(beamsize_major_c5 * beamsize_minor_c5 * ((2.*np.pi)/(8.*np.log(2.))))
+dist_pa            =  # pc
+rms_c5             =   #Jy/ beam
+npix_c5 
+
+d_c5 = Dendrogram.compute(hdu_c5_2d.data,min_value = 5*rms_c5, min_delta =0.5*rms_c5, min_npix=0.5*npix_c5, wcs=wcs_c5)
+
+owcat = True
+flagleaf = True
+labelleaf = True
+beam = npix_c5 
+    
+print('Number of leaves: {0}'.format(np.size(d_c5.leaves)))
+metadata = {}
+metadata['data_unit'] = u.Jy / u.beam
+metadata['spatial_scale'] =  pixel_size_c5 * u.arcsec
+metadata['beam_major'] =  beamsize_major_c5 * u.arcsec
+metadata['beam_minor'] =  beamsize_minor_c5 * u.arcsec
+cat = pp_catalog(d_c5.leaves, metadata)
+
+x_c5 = np.asarray(cat["x_cen"], dtype=float)
+y_c5 = np.asarray(cat["y_cen"], dtype=float)
+
+# area_exact should already be in arcsec^2 because you supplied metadata['spatial_scale']
+area_exact = np.asarray(cat["area_exact"], dtype=float)
+
+radius_arcsec = np.sqrt(area_exact / np.pi)
+radius_c5_pix = radius_arcsec / pixscale_c5_arcsec
+
+df_all = pd.DataFrame({
+    "idx": np.asarray(cat["_idx"], dtype=int),
+    "x_c5": x_c5,
+    "y_c5": y_c5,
+    "radius_arcsec": radius_arcsec,
+    "radius_c5_pix": radius_c5_pix,
+})
+
+#step 2
+core_data = pd.read_csv("all_core_property.csv")
+
+filtered_core = core_data[core_data["category_leaf"] == "multi-fragmented core"]
+core_ids = filtered_core["core_idx"].values
+
+df = df_all[df_all["idx"].isin(core_ids)].copy()
+
+print("Number of selected cores:", len(df))
+
+plt.figure(figsize=(5, 5)) # check the center of Astrodendro cores
+plt.imshow(cont_data, origin="lower", cmap="gray")
+
+plt.scatter(
+    df["x_c5"],
+    df["y_c5"],
+    s=40,
+    facecolors="none",
+    edgecolors="red",
+    label="Dendrogram centers"
+)
+
+plt.xlim(0, nx_c5)
+plt.ylim(0, ny_c5)
+plt.legend()
+plt.show()
+
+world1, world2 = wcs_c5.pixel_to_world_values(
+    df["x_c5"].values,
+    df["y_c5"].values
+)
+
+x_cube, y_cube = wcs_cube.world_to_pixel_values(world1, world2)
+
+df["x_cube"] = x_cube
+df["y_cube"] = y_cube
+
+df["radius_cube_pix"] = df["radius_arcsec"] / pixscale_cube_arcsec
+
+
+df["inside_cube"] = (
+    (df["x_cube"] >= 0) & (df["x_cube"] < nx_cube) &
+    (df["y_cube"] >= 0) & (df["y_cube"] < ny_cube)
+)
+
+print(df[["idx", "x_c5", "y_c5", "x_cube", "y_cube", "radius_cube_pix", "inside_cube"]])
+print("Inside cube:", df["inside_cube"].sum(), "/", len(df))
+
+cont_reproj, footprint = reproject_interp(
+    hdu_c5_2d,
+    wcs_cube,
+    shape_out=(ny_cube, nx_cube)
+)
+channel_id = 0
+cube_img = cube[channel_id].value
+
+plt.figure(figsize=(5, 5))  # check the location of cores and contours
+plt.imshow(cube_img, origin="lower", cmap="gray")
+
+valid = np.isfinite(cont_reproj)
+levels = np.nanmax(cont_reproj[valid]) * np.array([0.2, 0.4, 0.6, 0.8])
+
+plt.contour(
+    cont_reproj,
+    levels=levels,
+    colors="cyan",
+    linewidths=1.5
+)
+
+df_in = df[df["inside_cube"]].copy()
+
+plt.scatter(
+    df_in["x_cube"],
+    df_in["y_cube"],
+    s=45,
+    facecolors="none",
+    edgecolors="red",
+    label="Centers in cube frame"
+)
+
+plt.xlim(0, nx_cube)
+plt.ylim(0, ny_cube)
+plt.legend()
+plt.show()
+
+# step 3
+def extract_ring_masked_subcube(
+    cube,
+    x_cen,
+    y_cen,
+    radius_pix,
+    scale_factor=2.0,
+    min_radius_pix=1.0
+):
+    """
+    Extract a ring-masked subcube in the cube pixel frame.
+
+    Parameters
+    ----------
+    cube : SpectralCube
+        Input cube with shape (nchan, ny, nx).
+
+    x_cen, y_cen : float
+        Center in cube pixel coordinates.
+
+    radius_pix : float
+        Inner radius in cube pixels.
+
+    scale_factor : float
+        Outer radius = scale_factor * inner radius.
+
+    min_radius_pix : float
+        Minimum allowed radius in pixels, avoiding zero-size masks.
+
+    Returns
+    -------
+    dict or None
+        Contains masked_subcube, mask2d, and cutout bounds.
+    """
+
+    if not np.isfinite(x_cen) or not np.isfinite(y_cen) or not np.isfinite(radius_pix):
+        return None
+
+    inner_radius = max(float(radius_pix), min_radius_pix)
+    outer_radius = max(scale_factor * inner_radius, inner_radius + 1.0)
+
+    nchan, ny, nx = cube.shape
+
+    x_min = max(int(np.floor(x_cen - outer_radius)), 0)
+    x_max = min(int(np.ceil(x_cen + outer_radius)) + 1, nx)
+
+    y_min = max(int(np.floor(y_cen - outer_radius)), 0)
+    y_max = min(int(np.ceil(y_cen + outer_radius)) + 1, ny)
+
+    if x_min >= x_max or y_min >= y_max:
+        return None
+
+    subcube = cube[:, y_min:y_max, x_min:x_max]
+
+    x0 = x_cen - x_min
+    y0 = y_cen - y_min
+
+    yy, xx = np.indices((y_max - y_min, x_max - x_min))
+
+    # Important: xx compares to x0, yy compares to y0
+    rr = np.sqrt((xx - x0)**2 + (yy - y0)**2)
+
+    mask2d = (rr >= inner_radius) & (rr <= outer_radius)
+
+    if not np.any(mask2d):
+        return None
+
+
+    masked_subcube = subcube.with_mask(mask2d[None, :, :])
+
+    return {
+        "masked_subcube": masked_subcube,
+        "mask2d": mask2d,
+        "x_min": x_min,
+        "x_max": x_max,
+        "y_min": y_min,
+        "y_max": y_max,
+        "inner_radius": inner_radius,
+        "outer_radius": outer_radius,
+    }
+def create_ring_masked_subcubes(cube, df, scale_factor=2.0):
+    """
+    Create ring-masked subcubes using cube-frame positions.
+
+    Required columns:
+        idx
+        x_cube
+        y_cube
+        radius_cube_pix
+        inside_cube
+    """
+
+    outputs = []
+
+    df_use = df[df["inside_cube"]].copy()
+
+    for _, row in tqdm(df_use.iterrows(), total=len(df_use), desc="Creating ring masks"):
+        result = extract_ring_masked_subcube(
+            cube=cube,
+            x_cen=row["x_cube"],
+            y_cen=row["y_cube"],
+            radius_pix=row["radius_cube_pix"],
+            scale_factor=scale_factor
+        )
+
+        if result is None:
+            continue
+
+        result["idx"] = row["idx"]
+        result["x_cube"] = row["x_cube"]
+        result["y_cube"] = row["y_cube"]
+        result["radius_cube_pix"] = row["radius_cube_pix"]
+
+        outputs.append(result)
+
+    return outputs
+def plot_one_ring_mask(cube, source, channel_id=0):
+    """
+    Visual check for one ring mask.
+    """
+
+    x_min = source["x_min"]
+    x_max = source["x_max"]
+    y_min = source["y_min"]
+    y_max = source["y_max"]
+
+    subimg = cube[channel_id, y_min:y_max, x_min:x_max].value
+    mask2d = source["mask2d"]
+
+    plt.figure(figsize=(10, 4))
+
+    plt.subplot(1, 2, 1)
+    plt.imshow(subimg, origin="lower", cmap="gray")
+    plt.contour(mask2d, levels=[0.5], colors="red")
+    plt.title(f"idx={source['idx']} ring mask on cube channel {channel_id}")
+
+    plt.subplot(1, 2, 2)
+    masked_img = source["masked_subcube"][channel_id].value
+    plt.imshow(masked_img, origin="lower", cmap="gray")
+    plt.title("masked subcube")
+
+    plt.tight_layout()
+    plt.show()
+
+plot_one_ring_mask(cube, masked_subcubes[0], channel_id=3)
+
+from specutils import Spectrum1D
+
+def extract_spectrum_from_masked_subcube(masked_subcube):
+    """
+    Extract mean spectrum from the ring region.
+    """
+
+    spectrum = masked_subcube.mean(axis=(1, 2))
+
+    return Spectrum1D(
+        flux=spectrum,
+        spectral_axis=masked_subcube.spectral_axis
+    )
+def extract_all_spectra(masked_subcubes):
+    extracted_spectra = []
+
+    for source in tqdm(masked_subcubes, desc="Extracting spectra"):
+        spectrum1d = extract_spectrum_from_masked_subcube(
+            source["masked_subcube"]
+        )
+
+        extracted_spectra.append({
+            "idx": source["idx"],
+            "spectrum": spectrum1d,
+            "x_cube": source["x_cube"],
+            "y_cube": source["y_cube"],
+            "radius_cube_pix": source["radius_cube_pix"],
+        })
+
+    return extracted_spectra
+extracted_spectra = extract_all_spectra(masked_subcubes)
+
+print(type(extracted_spectra))
+print(f"Total spectra extracted: {len(extracted_spectra)}")
+
+num_plots = min(3, len(extracted_spectra))
+
+for i in range(num_plots):
+    spec = extracted_spectra[i]['spectrum']
+    plt.figure(figsize=(10, 4))
+    plt.plot(spec.spectral_axis, spec.flux, label=f'Spectrum idx: {extracted_spectra[i]["idx"]}')
+    plt.xlabel(f"Spectral Axis [{spec.spectral_axis.unit}]")
+    plt.ylabel(f"Flux [{spec.flux.unit}]")
+    plt.title(f"Spectrum {i+1} - idx: {extracted_spectra[i]['idx']}")
+    plt.legend()
+    plt.grid(True)
+    plt.show()
+
+#step 4 
+
+import matplotlib.pyplot as plt
+from matplotlib.patches import Circle
+
+def plot_all_rings_on_cube(
+    cube,
+    df,
+    channel_id=3,
+    radius_col="radius_cube_pix",
+    x_col="x_cube",
+    y_col="y_cube",
+    idx_col="idx",
+    scale_factor=2.0,
+    show_label=True,
+    xlim=None,
+    ylim=None,
+    use_finite_footprint=True
+):
+    """
+    Plot all core rings on the full cube channel.
+
+    df should contain:
+        idx, x_cube, y_cube, radius_cube_pix
+    """
+
+    img = cube[channel_id].value
+
+    fig, ax = plt.subplots(figsize=(9, 9))
+
+    if use_finite_footprint:
+        # show only valid cube footprint clearly
+        show_img = np.ma.masked_invalid(img)
+    else:
+        show_img = img
+
+    ax.imshow(show_img, origin="lower", cmap="gray")
+
+    for _, row in df.iterrows():
+        x = row[x_col]
+        y = row[y_col]
+        r_in = row[radius_col]
+        r_out = scale_factor * r_in
+        idx = row[idx_col]
+
+        if not np.isfinite(x) or not np.isfinite(y) or not np.isfinite(r_in):
+            continue
+
+        c1 = Circle(
+            (x, y), r_in,
+            fill=False,
+            edgecolor="red",
+            linewidth=1.2
+        )
+        c2 = Circle(
+            (x, y), r_out,
+            fill=False,
+            edgecolor="red",
+            linewidth=1.2
+        )
+
+        ax.add_patch(c1)
+        ax.add_patch(c2)
+
+        ax.scatter(x, y, s=20, color="yellow", zorder=5)
+
+        if show_label:
+            ax.text(
+                x + 3, y + 3, str(idx),
+                color="yellow",
+                fontsize=8,
+                ha="left",
+                va="bottom"
+            )
+
+    ax.set_title(f"All core rings on full cube channel {channel_id}")
+    ax.set_xlabel("x pixel")
+    ax.set_ylabel("y pixel")
+
+    if xlim is not None:
+        ax.set_xlim(xlim)
+    else:
+        ax.set_xlim(0, img.shape[1])
+
+    if ylim is not None:
+        ax.set_ylim(ylim)
+    else:
+        ax.set_ylim(0, img.shape[0])
+
+    plt.show()
+
+plot_all_rings_on_cube(
+    cube,
+    df,
+    channel_id=3,
+    scale_factor=2.0,
+    show_label=True
+)
+
+# step 5
+def fit_gaussian_to_spectrum_flexible(spectrum1d, amplitude_init=None, 
+                                      mean_init=None, stddev_init=None):
+    """
+    Gaussian model the spectrum with flexible chioce(by default)
+    
+    参数：
+    - spectrum1d (Spectrum1D)：要拟合的光谱。
+    - amplitude_init (Quantity, optional)：高斯模型的初始振幅。如果为 None，则动态估计。
+    - mean_init (Quantity, optional)：高斯模型的初始中心。如果为 None，则动态估计。
+    - stddev_init (Quantity, optional)：高斯模型的初始标准差。如果为 None，则设置为默认值。
+    
+    返回：
+    - fitted_model：拟合后的高斯模型。
+    """
+    if amplitude_init is None:
+        amplitude_init = np.max(spectrum1d.flux) * 1   # 振幅为最大值的一样
+    
+    if mean_init is None:
+        mean_init = spectrum1d.spectral_axis[np.argmax(spectrum1d.flux)]  # 初始中心为最大值所在位置
+    
+    if stddev_init is None:
+        stddev_init = 1 * (u.km/u.s)  # 默认初始标准差
+    
+    print(f"Fitting spectrum with initial parameters:")
+    print(f"  Amplitude: {amplitude_init}")
+    print(f"  Mean: {mean_init}")
+    print(f"  Stddev: {stddev_init}")
+    
+    g_init = models.Gaussian1D(
+        amplitude=amplitude_init,
+        mean=mean_init,
+        stddev=stddev_init
+    )
+    
+    try:
+        g_fit = fit_lines(spectrum1d, g_init)
+    except Exception as e:
+        print(f"拟合失败: {e}")
+        g_fit = None
+    
+    return g_fit
+
+#######################customize######################
+amplitude = 0.2 * u.Jy/u.beam
+mean = 1 * u.km/u.s
+stddev = 2 * u.km/u.s
+
+g_fit = fit_gaussian_to_spectrum_flexible(extracted_spectra[0]['spectrum'], 
+                                                  amplitude_init=amplitude, 
+                                                  mean_init=mean, 
+                                                  stddev_init=stddev)
+########################################################
+
+def fit_all_spectra_flexible(extracted_spectra):
+    """
+    遍历所有提取的光谱，拟合高斯模型，并存储拟合结果。
+    
+    参数：
+    - extracted_spectra (list of dict)：包含多个光谱的列表，每个元素包含 'idx' 和 'spectrum'。
+    
+    返回：
+    - fitted_spectra (list of dict)：包含拟合结果的列表，每个元素包含 'idx', 'spectrum', 和 'fitted_model'。
+    """
+    fitted_spectra = []
+    
+    for source in tqdm(extracted_spectra, desc="Fitting spectra"):
+        idx = source['idx']
+        spectrum1d = source['spectrum']
+
+        if idx == 0.0:
+            amplitude = 0.2 * u.Jy/u.beam
+            mean = 1 * u.km/u.s
+            stddev = 2 * u.km/u.s
+        else:
+            amplitude = None
+            mean = None
+            stddev = None
+        
+        g_fit = fit_gaussian_to_spectrum_flexible(spectrum1d, 
+                                                  amplitude_init=amplitude, 
+                                                  mean_init=mean, 
+                                                  stddev_init=stddev)
+        
+        fitted_spectra.append({
+            'idx': idx,
+            'spectrum': spectrum1d,
+            'fitted_model': g_fit
+        })
+    
+    return fitted_spectra
+
+fitted_spectra = fit_all_spectra_flexible(extracted_spectra)
+
+# step 6
+data = []
+
+for fit in fitted_spectra:
+    idx = fit['idx']
+    model = fit['fitted_model']
+    
+    if model is not None:
+        amplitude = model.amplitude.value  
+        amplitude_unit = model.amplitude.unit.to_string()  
+        
+        mean = model.mean.value
+        mean_unit = model.mean.unit.to_string()
+        
+        stddev = model.stddev.value
+        stddev_unit = model.stddev.unit.to_string()
+    else:
+        amplitude = np.nan
+        amplitude_unit = ""
+        
+        mean = np.nan
+        mean_unit = ""
+        
+        stddev = np.nan
+        stddev_unit = ""
+    
+    data.append({
+        'idx': idx,
+        'amplitude': amplitude,
+        'amplitude_unit': amplitude_unit,
+        'mean': mean,
+        'mean_unit': mean_unit,
+        'stddev': stddev,
+        'stddev_unit': stddev_unit
+    })
+
+df_parameters = pd.DataFrame(data)
+
+df_parameters['amplitude'] = df_parameters['amplitude'].astype(str) + " "
+df_parameters['mean'] = df_parameters['mean'].astype(str) + " "
+df_parameters['stddev'] = df_parameters['stddev'].astype(str) + " " 
+
+df_final = df_parameters[['idx', 'amplitude', 'mean', 'stddev']]
+
+# you can choose
+df_final.rename(columns={
+    'amplitude': 'Amplitude (Jy / beam)',
+    'mean': 'Mean (km / s)',
+    'stddev': 'Stddev (km / s)'
+}, inplace=True)
+
+df_final['FWHM (km / s)'] = 2 * np.sqrt(2 * np.log(2)) * df_final['Stddev (km / s)'].astype(float)
+#print(f"\n all for FWHM: {mean_fwhm:.3f} km/s")
+df_final
+
+# step 7
+from math import ceil
+def plot_all_spectra_with_fits_single_image(fitted_spectra, plots_per_row=4, figsize=(20, 5)):
+    """
+   keep all the spectrums
+    """
+    total_plots = len(fitted_spectra)
+    rows = ceil(total_plots / plots_per_row)
+    
+    fig, axes = plt.subplots(rows, plots_per_row, figsize=figsize, squeeze=False)
+    
+    for i, fit in enumerate(tqdm(fitted_spectra, desc="Plotting spectra")):
+        row = i // plots_per_row
+        col = i % plots_per_row
+        ax = axes[row, col]
+        
+        idx = fit['idx']
+        spectrum = fit['spectrum']
+        fitted_model = fit['fitted_model']
+        
+        ax.plot(spectrum.spectral_axis, spectrum.flux, label='Original Spectrum')
+        
+        if fitted_model is not None:
+            ax.plot(spectrum.spectral_axis, fitted_model(spectrum.spectral_axis), 
+                    label='Gaussian Fit', linestyle='--')
+            ax.legend()
+        else:
+            ax.legend()
+            ax.text(0.5, 0.5, 'Fit Failed', horizontalalignment='center', 
+                    verticalalignment='center', transform=ax.transAxes, 
+                    fontsize=12, color='red')
+        
+        ax.set_xlabel(f"Spectral Axis [{spectrum.spectral_axis.unit}]")
+        ax.set_ylabel(f"Flux [{spectrum.flux.unit}]")
+        ax.set_title(f"Source ID: {idx}")
+        ax.grid(True)
+    
+    for j in range(i + 1, rows * plots_per_row):
+        fig.delaxes(axes[j // plots_per_row, j % plots_per_row])
+    
+    plt.tight_layout()
+    
+    plt.savefig('all_spectra_with_fits.png', dpi=300)
+    plt.close()
