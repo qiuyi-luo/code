@@ -1,0 +1,116 @@
+import pandas as pd
+from pathlib import Path
+
+def csv_to_ds9_ellipse(csv_path, out_path=None, color="yellow", add_text=True, pa_offset_deg=90.0):
+    csv_path = Path(csv_path)
+    if out_path is None:
+        out_path = csv_path.with_suffix(".ellipse_arcsec.reg")
+
+    df = pd.read_csv(csv_path)
+
+    req = ["yso_RA", "yso_DEC", "yso_major_axis", "yso_minor_axis"]
+    missing = [c for c in req if c not in df.columns]
+    if missing:
+        raise RuntimeError(f"缺少必要列：{missing}")
+
+    for c in ["yso_RA", "yso_DEC", "yso_major_axis", "yso_minor_axis", "yso_pa"]:
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+
+    valid_maj = df.loc[df["yso_major_axis"] > 0, "yso_major_axis"]
+    valid_min = df.loc[df["yso_minor_axis"] > 0, "yso_minor_axis"]
+    
+    if not valid_maj.empty and not valid_min.empty:
+        min_val = min(valid_maj.min(), valid_min.min())
+    else:
+        min_val = 1e-6 
+    
+    print(f"检测到数据中最小有效轴长为: {min_val} 度，将用于填充 0 值。")
+
+    maj_series = df["yso_major_axis"].replace(0, min_val).fillna(min_val)
+    min_series = df["yso_minor_axis"].replace(0, min_val).fillna(min_val)
+
+    maj_arcsec = maj_series * 3600.0 / 2.0
+    min_arcsec = min_series * 3600.0 / 2.0
+
+    mask = df["yso_RA"].notna() & df["yso_DEC"].notna()
+
+    header_lines = [
+        "# Region file format: DS9 version 4.1",
+        f'global color={color} dashlist=8 3 width=1 font="helvetica 10 normal" '
+        'select=1 highlite=1 dash=0 fixed=0 edit=1 move=1 delete=1 include=1 source=1',
+        "fk5",
+    ]
+
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(header_lines) + "\n")
+        for i, row in df[mask].iterrows():
+            ra  = float(row["yso_RA"])
+            dec = float(row["yso_DEC"])
+            maj = float(maj_arcsec.loc[i])
+            mi  = float(min_arcsec.loc[i])
+
+            pa0 = float(row["yso_pa"]) if ("yso_pa" in df.columns and pd.notna(row["yso_pa"])) else 0.0
+            pa  = pa0 + pa_offset_deg
+
+            if add_text and ("yso_name" in df.columns) and pd.notna(row.get("yso_name")):
+                name = str(row["yso_name"])
+                f.write(f'ellipse({ra:.10f},{dec:.10f},{maj:.6f}",{mi:.6f}",{pa:.6f}) # text={{{name}}}\n')
+            else:
+                f.write(f'ellipse({ra:.10f},{dec:.10f},{maj:.6f}",{mi:.6f}",{pa:.6f})\n')
+
+    return str(out_path)
+
+
+# input
+print(csv_to_ds9_ellipse("all_yso_property.csv"))
+
+import pandas as pd
+from astropy.coordinates import SkyCoord
+import astropy.units as u
+from pathlib import Path
+
+def add_hms_dms_to_csv(csv_path, out_path=None,
+                       ra_col="yso_RA", dec_col="yso_DEC",
+                       ra_precision=3, dec_precision=2):
+    """
+    把 RA/Dec (deg) 转成字符串：
+      - RA: hh:mm:ss.s
+      - Dec: dd:mm:ss.s
+    并输出新 CSV（保留原列，新增 yso_RA_hms / yso_DEC_dms）。
+    """
+    csv_path = Path(csv_path)
+    if out_path is None:
+        out_path = csv_path.with_name(csv_path.stem + "_wcs.csv")
+
+    df = pd.read_csv(csv_path)
+
+    if ra_col not in df.columns or dec_col not in df.columns:
+        raise RuntimeError(f"找不到列 {ra_col}/{dec_col}。当前列：{list(df.columns)}")
+
+    # 转数值
+    ra = pd.to_numeric(df[ra_col], errors="coerce")
+    dec = pd.to_numeric(df[dec_col], errors="coerce")
+    ok = ra.notna() & dec.notna()
+
+    # 先填空字符串，避免 NaN 行报错
+    df["yso_RA_hms"] = ""
+    df["yso_DEC_dms"] = ""
+
+    if ok.any():
+        c = SkyCoord(ra=ra[ok].values * u.deg, dec=dec[ok].values * u.deg, frame="icrs")
+
+        # RA: hourangle -> hh:mm:ss.s
+        ra_hms = c.ra.to_string(unit=u.hourangle, sep=":", pad=True, precision=ra_precision)
+        # Dec: deg -> ±dd:mm:ss.s
+        dec_dms = c.dec.to_string(unit=u.deg, sep=":", pad=True, alwayssign=True, precision=dec_precision)
+
+        df.loc[ok, "yso_RA_hms"] = ra_hms
+        df.loc[ok, "yso_DEC_dms"] = dec_dms
+
+    df.to_csv(out_path, index=False)
+    return str(out_path)
+
+# 用法（你的文件在本地就用文件名；在 notebook 环境里也可以用完整路径）
+out_csv = add_hms_dms_to_csv("not_in_core_yso.csv")
+print("Wrote:", out_csv)
