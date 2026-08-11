@@ -1,0 +1,74 @@
+import math
+
+# =========================
+# constants in cgs
+# =========================
+c = 2.99792458e10        # cm/s
+h = 6.62607015e-27      # erg s
+kB = 1.380649e-16       # erg/K
+Jy = 1e-23              # erg/s/cm^2/Hz
+kpc = 3.085677581e21    # cm
+Msun = 1.98847e33       # g
+
+
+def continuum_mass(
+    flux_mJy,
+    distance_kpc,
+    freq_GHz,
+    Tdust=20.0,
+    kappa0=0.009,
+    freq0_GHz=230.0,
+    beta=1.5
+):
+    """
+    Calculate gas+dust mass from dust continuum.
+
+    Parameters
+    ----------
+    flux_mJy : float
+        Integrated flux density in mJy.
+    distance_kpc : float
+        Distance in kpc.
+    freq_GHz : float
+        Observing frequency in GHz.
+    Tdust : float
+        Dust temperature in K. Default = 20 K.
+    kappa0 : float
+        Gas+dust opacity at freq0_GHz in cm^2/g.
+        Default = 0.009 cm^2/g at 230 GHz.
+    freq0_GHz : float
+        Reference frequency for opacity.
+    beta : float
+        Dust opacity index.
+
+    Returns
+    -------
+    mass_Msun : float
+        Gas+dust mass in solar masses.
+    """
+
+    # input conversion
+    Snu = flux_mJy * 1e-3 * Jy
+    d = distance_kpc * kpc
+    nu = freq_GHz * 1e9
+
+    # opacity
+    kappa_nu = kappa0 * (freq_GHz / freq0_GHz)**beta
+
+    # Planck function B_nu(T)
+    Bnu = (2.0 * h * nu**3 / c**2) / (math.exp(h * nu / (kB * Tdust)) - 1.0)
+
+    # mass
+    mass_g = Snu * d**2 / (kappa_nu * Bnu)
+    mass_Msun = mass_g / Msun
+
+    return mass_Msun
+
+M = continuum_mass(
+    flux_mJy=32/1000*3,
+    distance_kpc=1.35,
+    freq_GHz=230.0,
+    Tdust=20.0
+)
+
+print(f"Mass = {M:.3f} Msun")
