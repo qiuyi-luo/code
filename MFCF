@@ -1,0 +1,57 @@
+import numpy as np
+import math
+
+def calculate_mf_uncertainty(row=None):
+    S = 29
+    B = 10 
+    T = 3
+    Q = 2
+    F = 1
+    TT = 1
+
+    N_sys = S + B + T + Q+F+TT
+    N_mult = N_sys - S
+
+    z = 1.0
+    
+    MF = N_mult / N_sys
+
+    z2_over_Nsys = z**2 / N_sys
+    MF_plus_z2_over_2Nsys = MF + z**2 / (2 * N_sys)
+    one_plus_z2_over_Nsys = 1 + z2_over_Nsys
+
+    sigma_MF = (1 / one_plus_z2_over_Nsys) * MF_plus_z2_over_2Nsys
+    uncertainty = (z / one_plus_z2_over_Nsys) * math.sqrt((MF * (1 - MF) / N_sys) + (z**2 / (4 * N_sys**2)))
+
+    return MF, sigma_MF, uncertainty
+
+MF_val, sigma_val, uncertainty_val = calculate_mf_uncertainty()
+print(f"MF          = {MF_val:.4f}")
+print(f"sigma_MF    = {sigma_val:.4f}")
+print(f"uncertainty = {uncertainty_val:.4f}")
+
+def calculate_cf_uncertainty(row=None):
+    S = 29
+    B = 10 
+    T = 3
+    Q = 2
+    F = 1
+    TT = 1
+
+    N_sys = S + B + T + Q+F+TT
+
+    CF = (B + 2*T + 3*Q +4*F +14*TT) / N_sys
+
+    z = 1
+
+    sigma_CF = (1 / (1 + z**2 / N_sys)) * (CF + z**2 / (2 * N_sys))
+
+    uncertainty = z / (1 + z**2 / N_sys) * np.sqrt((CF * (1.0 - CF) / N_sys) + (z**2 / (4 * N_sys**2)))
+
+    return CF, sigma_CF, uncertainty
+
+CF_val, sigma_val, uncertainty_val = calculate_cf_uncertainty()
+print(f"CF          = {CF_val:.4f}")
+print(f"sigma_CF    = {sigma_val:.4f}")
+print(f"uncertainty = {uncertainty_val:.4f}")
+
